@@ -18,7 +18,7 @@ const COV_LENS = {
   M3E: { W: 84, V: 84 }, M3M: { W: 84, V: 84 },
   ZH20T: { T: 40.6, W: 82.9, V: 82.9, Z: 4 }, ZH20N: { T: 40.6, W: 82.9, V: 82.9 },
 };
-const COV_V = 3;                                   // photos read before this version are read again (3: height measured from the photos)
+const COV_V = 4;                                   // photos read before this version are read again (4: height measured across the whole day)
 async function covReadHead(file, bytes) { return new Uint8Array(await file.slice(0, bytes).arrayBuffer()); }
 
 // JPEG segments -> { exif: DataView over TIFF, xmp: string }. Asks for more bytes if a segment runs past the end.
@@ -149,11 +149,14 @@ async function covMeasureHeights(photos, prog) {
     if (dt >= 0 && dt <= 3 && m >= 1.5 && m <= 40) pairs.push([a, b, m]);
   }
   if (!pairs.length) return null;
-  // One pair about every 20 s of flying (at least 12 pairs when there are that many), at most 600.
+  // One pair about every 20 s of flying (at least 12 pairs when there are that many). A whole day's job
+  // folder can give thousands: then they're thinned evenly across the day (never cut off at the end),
+  // so every flight still gets measured.
   const gap = Math.min(20, (covSecs(pairs.at(-1)[0].d) - covSecs(pairs[0][0].d)) / 12);
-  const pick = []; let last = -Infinity;
+  let pick = []; let last = -Infinity;
   for (const pr of pairs) { const s = covSecs(pr[0].d); if (s - last >= gap) { pick.push(pr); last = s; } }
-  if (pick.length > 600) pick.splice(600);
+  const MAX = 1500;
+  if (pick.length > MAX) pick = Array.from({ length: MAX }, (_, i) => pick[Math.floor(i * pick.length / MAX)]);
   const samples = [];
   for (const [i, [a, b, m]] of pick.entries()) {
     prog(`Measuring flying height from the photos: ${i + 1} of ${pick.length}…`);
