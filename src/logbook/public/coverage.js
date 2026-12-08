@@ -18,7 +18,7 @@ const COV_LENS = {
   M3E: { W: 84, V: 84 }, M3M: { W: 84, V: 84 },
   ZH20T: { T: 40.6, W: 82.9, V: 82.9, Z: 4 }, ZH20N: { T: 40.6, W: 82.9, V: 82.9 },
 };
-const COV_V = 2;                                   // photos read before this version are read again
+const COV_V = 3;                                   // photos read before this version are read again (3: height measured from the photos)
 async function covReadHead(file, bytes) { return new Uint8Array(await file.slice(0, bytes).arrayBuffer()); }
 
 // JPEG segments -> { exif: DataView over TIFF, xmp: string }. Asks for more bytes if a segment runs past the end.
@@ -97,8 +97,91 @@ async function covParsePhoto(file) {
   const fw = ok ? 2 * alt * halfDiag * a / s : 0, fh = ok ? 2 * alt * halfDiag / s : 0;
   const d = (ex.taken || '').replace(/^(\d{4}):(\d{2}):(\d{2})/, '$1-$2-$3').slice(0, 19)
     || new Date(file.lastModified).toLocaleString('sv-SE').slice(0, 19);
-  return { v: COV_V, f: file.name, d, t, lat, lon, w: Math.max(0.5, fw), h: Math.max(0.5, fh), yaw, alt,
+  return { v: COV_V, f: file.name, d, t, lat, lon, w: Math.max(0.5, fw), h: Math.max(0.5, fh), yaw, alt, ok,
     off: !ok || pitch == null || pitch > -75 ? 1 : 0 };
+}
+
+// ---------- Height above the ground, measured from the photos ----------
+// DJI records height above the take-off point, not above the ground. On terrain-follow flights over sloping
+// ground that can be out by 10 m or more, and the footprints come out too small, leaving false gaps between
+// lines. So the real height is measured from the photos: between two consecutive photos the drone moves a
+// known distance (GPS/RTK); how far the ground moves in the picture gives the true ground size of a pixel,
+// and from that the height. A sample of photo pairs is measured; every photo's footprint uses the nearby result.
+const covSecs = d => Date.parse(String(d).replace(' ', 'T')) / 1000;
+const covDist = (a, b) => Math.hypot((b.lat - a.lat) * 110922, (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180));
+// A photo, shrunk to 320 px wide, as "change down the picture" (ignores brightness differences between frames).
+async function covEdges(file) {
+  const bmp = await createImageBitmap(file);
+  const w = 320, h = Math.round(320 * bmp.height / bmp.width);
+  const cv = new OffscreenCanvas(w, h), cx = cv.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(bmp, 0, 0, w, h); bmp.close?.();
+  const px = cx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let k = 0, o = 0; k < g.length; k++, o += 4) g[k] = px[o] * 0.299 + px[o + 1] * 0.587 + px[o + 2] * 0.114;
+  const e = new Float32Array(w * (h - 1));
+  for (let r = 0; r < h - 1; r++) for (let c = 0; c < w; c++) e[r * w + c] = g[(r + 1) * w + c] - g[r * w + c];
+  return { e, w, h: h - 1 };
+}
+// How far (rows) the ground moved from A to B, searched between lo and hi rows either way.
+// Returns null unless one shift clearly beats every other.
+function covShift(A, B, lo, hi) {
+  const { w, h } = A, c0 = Math.floor(w / 5), c1 = w - c0, scores = [];
+  for (let d = lo; d <= hi; d++) for (const sg of [1, -1]) for (let dx = -6; dx <= 6; dx += 2) {
+    const dy = sg * d; let ab = 0, aa = 0, bb = 0;
+    for (let r = Math.max(0, -dy); r < Math.min(h, h - dy); r += 2) {
+      const ra = r * w, rb = (r + dy) * w;
+      for (let c = Math.max(c0, c0 - dx); c < Math.min(c1, c1 - dx); c++) { const a = A.e[ra + c], b = B.e[rb + c + dx]; ab += a * b; aa += a * a; bb += b * b; }
+    }
+    scores.push([ab / (Math.sqrt(aa * bb) + 1e-9), dy]);
+  }
+  scores.sort((p, q) => q[0] - p[0]);
+  const [best, dy] = scores[0] || [], next = scores.find(x => Math.abs(x[1] - dy) > 6)?.[0] ?? 0;
+  return best >= 0.08 && best >= 1.25 * next ? Math.abs(dy) : null;
+}
+// photos: parsed photos (with ._file). Sets p.ga (measured height above the panels/ground, m) and resizes
+// p.w/p.h to it. Returns { n, median } or null when it couldn't be measured (footprints left as recorded).
+async function covMeasureHeights(photos, prog) {
+  const seq = photos.filter(p => p.ok && p._file);
+  const type = seq.some(p => p.t === 'T') ? 'T' : 'V';
+  const run = seq.filter(p => p.t === type).sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.f < b.f ? -1 : 1);
+  const pairs = [];
+  for (let i = 0; i + 1 < run.length; i++) {
+    const a = run[i], b = run[i + 1], dt = covSecs(b.d) - covSecs(a.d), m = covDist(a, b);
+    if (dt >= 0 && dt <= 3 && m >= 1.5 && m <= 40) pairs.push([a, b, m]);
+  }
+  if (!pairs.length) return null;
+  // One pair about every 20 s of flying (at least 12 pairs when there are that many), at most 600.
+  const gap = Math.min(20, (covSecs(pairs.at(-1)[0].d) - covSecs(pairs[0][0].d)) / 12);
+  const pick = []; let last = -Infinity;
+  for (const pr of pairs) { const s = covSecs(pr[0].d); if (s - last >= gap) { pick.push(pr); last = s; } }
+  if (pick.length > 600) pick.splice(600);
+  const samples = [];
+  for (const [i, [a, b, m]] of pick.entries()) {
+    prog(`Measuring flying height from the photos: ${i + 1} of ${pick.length}…`);
+    try {
+      const [A, B] = await Promise.all([covEdges(a._file), covEdges(b._file)]);
+      if (A.w !== B.w || A.h !== B.h) continue;
+      const g0 = (a.h / A.h) * Math.max(a.alt, 10) / a.alt;        // ground size of a row at the recorded height (min 10 m)
+      const lo = Math.max(3, Math.floor(m / (4 * g0))), hi = Math.min(Math.floor(A.h * 0.8), Math.ceil(m / (0.5 * g0)));
+      if (lo >= hi) continue;
+      const rows = covShift(A, B, lo, hi);
+      if (rows) samples.push({ s: covSecs(a.d), ga: a.alt * (m / rows) / (a.h / A.h) });
+    } catch { /* a photo that can't be decoded is just skipped */ }
+  }
+  if (samples.length < 3) return null;
+  const med = xs => { const v = xs.slice().sort((p, q) => p - q), k = v.length >> 1; return v.length % 2 ? v[k] : (v[k - 1] + v[k]) / 2; };
+  // A measurement more than 25% from the others taken within 5 minutes of it is a mismatch: dropped.
+  const good = samples.filter(x => { const loc = med(samples.filter(y => Math.abs(y.s - x.s) <= 300).map(y => y.ga));
+    return Math.abs(x.ga - loc) <= 0.25 * loc && x.ga >= 3 && x.ga <= 300; });
+  if (good.length < 3) return null;
+  for (const p of photos) {
+    if (!p.ok || !(p.alt > 0)) continue;
+    const s = covSecs(p.d);
+    const near = good.filter(x => Math.abs(x.s - s) <= 600).sort((x, y) => Math.abs(x.s - s) - Math.abs(y.s - s)).slice(0, 5);
+    if (!near.length) continue;                                     // no measurement within 10 min: left as recorded
+    const ga = med(near.map(x => x.ga)), k = ga / p.alt;
+    p.ga = Math.round(ga * 10) / 10; p.w = Math.max(0.5, p.w * k); p.h = Math.max(0.5, p.h * k);
+  }
+  return { n: good.length, median: med(good.map(x => x.ga)) };
 }
 
 // Files from a dropped folder (recursively) or a folder picker.
@@ -203,8 +286,7 @@ async function openCoverage({ key, title, canAdd = true }) {
   $('#covClose').onclick = () => { el.hidden = true; covMap?.remove(); covMap = null; el.innerHTML = ''; };
   covMap = L.map('covMap', { zoomControl: true });
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 21, maxNativeZoom: 18, attribution: 'Imagery © Esri' }).addTo(covMap);
-  let agl = null; try { agl = parseFloat(localStorage.getItem('covAgl:' + key)) || null; } catch {}
-  covState = { key, title, canAdd, data: null, overlay: null, gapLayer: L.layerGroup().addTo(covMap), days: null, people: null, type: null, agl };
+  covState = { key, title, canAdd, data: null, overlay: null, gapLayer: L.layerGroup().addTo(covMap), days: null, people: null, type: null };
   await covLoad();
 }
 async function covLoad() {
@@ -233,13 +315,7 @@ function covRender() {
   const types = [...new Set(d.people.flatMap(p => p.images.map(i => i.t)))];
   const pick = d.people.filter(p => covState.people.has(p.uid)).flatMap(p => p.images)
     .filter(i => covState.days.has(i.d.slice(0, 10)) && (covState.type === 'all' || i.t === covState.type));
-  const used0 = pick.filter(i => !i.off), notDown = pick.length - used0.length;
-  // DJI records height above the take-off point, not above the ground. On terrain-follow flights over
-  // sloping ground that is wrong by metres, and the footprints shrink into false gaps between lines.
-  // When the pilot gives the height flown above the ground, each footprint is resized to that height.
-  const agl = covState.agl, alts = used0.map(i => i.alt).filter(a => a > 2);
-  const altSpread = alts.length ? Math.max(...alts) - Math.min(...alts) : 0;
-  const used = agl ? used0.map(i => i.alt > 2 ? { ...i, w: i.w * agl / i.alt, h: i.h * agl / i.alt } : i) : used0;
+  const used = pick.filter(i => !i.off), notDown = pick.length - used.length;
   // Coverage grid and gaps
   covState.overlay?.remove(); covState.gapLayer.clearLayers();
   let stats = '';
@@ -297,10 +373,6 @@ function covRender() {
         + (camOff ? ` ${num(camOff)} hidden by the camera choice below.` : '')
         + (notDown ? ` ${num(notDown)} not counted: not pointing straight down, or taken on the ground.` : ''); })()}</p>
     ${d.boundary && !(d.blocks || []).length ? '<p class="pill warn">This site has no block outlines yet, so coverage can’t be shown block by block. Drop the block KML files on the site page.</p>' : ''}
-    <h3>Height above ground</h3>
-    <label>Terrain-follow height flown: <input type="number" id="covAgl" min="3" max="500" step="0.5" style="width:70px" value="${agl || ''}"> m</label>
-    <div class="muted" style="font-size:12px">The photos record height above the take-off point, not above the ground. For a terrain-follow flight, enter the height set in the mission so the footprints are the right size. Leave blank to use the recorded height.</div>
-    ${!agl && altSpread > 3 ? `<p class="pill warn" style="display:block">The recorded height changes by ${num(altSpread, 1)} m across these photos, so this looks like a terrain-follow flight. Gaps between lines may not be real - enter the terrain-follow height above.</p>` : ''}
     <h3>Camera</h3><select id="covType">${types.length > 1 ? '<option value="all">All photos</option>' : ''}${types.map(t => `<option value="${t}">${T[t] || t}</option>`).join('')}${!types.length ? '<option value="all">All photos</option>' : ''}</select>
     ${days.length ? `<h3>Days</h3>${days.map(x => `<label><input type="checkbox" data-day="${x}"${covState.days.has(x) ? ' checked' : ''}> ${dateOnly(x)}</label>`).join('')}` : ''}
     ${d.people.length ? `<h3>Pilots</h3>${d.people.map(p => `<label><input type="checkbox" data-person="${p.uid}"${covState.people.has(p.uid) ? ' checked' : ''}> ${esc(p.name)} <span class="muted">(${num(p.count)} photos)</span></label>`).join('')}` : ''}
@@ -312,9 +384,6 @@ function covRender() {
       <div id="covProg" class="muted"></div>
       ${d.people.some(p => p.uid === d.me) ? '<p><a href="#" id="covClear" class="muted">Remove my photos from this job</a></p>' : ''}` : ''}`;
   $('#covType').value = covState.type;
-  $('#covAgl').onchange = e => { const v = parseFloat(e.target.value); covState.agl = v >= 3 && v <= 500 ? v : null;
-    try { covState.agl ? localStorage.setItem('covAgl:' + covState.key, covState.agl) : localStorage.removeItem('covAgl:' + covState.key); } catch {}
-    covRender(); };
   $('#covType').onchange = e => { covState.type = e.target.value; covState.typeChosen = 1; covRender(); };
   side.querySelectorAll('[data-day]').forEach(c => c.onchange = () => { c.checked ? covState.days.add(c.dataset.day) : covState.days.delete(c.dataset.day); covRender(); });
   side.querySelectorAll('[data-person]').forEach(c => c.onchange = () => { c.checked ? covState.people.add(c.dataset.person) : covState.people.delete(c.dataset.person); covRender(); });
@@ -358,10 +427,14 @@ async function covAdd(files) {
   show(); const tick = setInterval(show, 300);
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (i < jpgs.length) { const f = jpgs[i++];
-      try { const r = await covParsePhoto(f); if (r.skip) skip[r.skip]++; else out.push(r); } catch { skip.bad++; }
+      try { const r = await covParsePhoto(f); if (r.skip) skip[r.skip]++; else { r._file = f; out.push(r); } } catch { skip.bad++; }
       done++; }
   }));
   clearInterval(tick);
+  let hgt = null;
+  try { hgt = await covMeasureHeights(out, msg => { prog.textContent = msg; }); } catch (e) { console.warn('Height measurement failed', e); }
+  const recAlt = out.filter(p => p.ok).map(p => p.alt);
+  for (const p of out) { delete p._file; delete p.ok; }
   for (let k = 0; k < out.length; k += 2000) {
     prog.textContent = `Sending: ${num(Math.min(k + 2000, out.length))} of ${num(out.length)}…`;
     const r = await fetch('api/coverage/' + encodeURIComponent(covState.key), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: out.slice(k, k + 2000) }) });
@@ -373,6 +446,8 @@ async function covAdd(files) {
   covZoomTo(folder);
   const meNow = covState.data.people.find(p => p.uid === covState.data.me);
   $('#covProg').innerHTML = esc(`Done: ${num(out.length)} new photos read and sent in ${secs} s.` + (already ? ` ${num(already)} were already in.` : '') + (skip.nogps ? ` ${num(skip.nogps)} had no GPS position.` : '') + (skip.bad ? ` ${num(skip.bad)} couldn’t be read.` : ''))
+    + (hgt ? `<br>Flying height measured from the photos: about <b>${num(hgt.median, 0)} m</b> above the panels (the photos record ${num(Math.min(...recAlt), 0)}–${num(Math.max(...recAlt), 0)} m above take-off). Footprints use the measured height.`
+      : '<br><span class="muted">Flying height couldn’t be measured from these photos, so footprints use the height recorded above take-off. On sloping ground that can show gaps between lines that aren’t real.</span>')
     + (held != null ? `<br><b>The logbook now holds ${num(held)} of your photos for this job.</b>` : '')
     + (held != null && meNow && meNow.images.length !== held ? `<br><span style="color:#b3261e;font-weight:600">But only ${num(meNow.images.length)} came back for the map. Close this window and open it again; if the numbers still differ, tell Aspex.</span>` : '');
 }
