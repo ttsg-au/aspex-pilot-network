@@ -203,7 +203,8 @@ async function openCoverage({ key, title, canAdd = true }) {
   $('#covClose').onclick = () => { el.hidden = true; covMap?.remove(); covMap = null; el.innerHTML = ''; };
   covMap = L.map('covMap', { zoomControl: true });
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 21, maxNativeZoom: 18, attribution: 'Imagery © Esri' }).addTo(covMap);
-  covState = { key, title, canAdd, data: null, overlay: null, gapLayer: L.layerGroup().addTo(covMap), days: null, people: null, type: null };
+  let agl = null; try { agl = parseFloat(localStorage.getItem('covAgl:' + key)) || null; } catch {}
+  covState = { key, title, canAdd, data: null, overlay: null, gapLayer: L.layerGroup().addTo(covMap), days: null, people: null, type: null, agl };
   await covLoad();
 }
 async function covLoad() {
@@ -232,7 +233,13 @@ function covRender() {
   const types = [...new Set(d.people.flatMap(p => p.images.map(i => i.t)))];
   const pick = d.people.filter(p => covState.people.has(p.uid)).flatMap(p => p.images)
     .filter(i => covState.days.has(i.d.slice(0, 10)) && (covState.type === 'all' || i.t === covState.type));
-  const used = pick.filter(i => !i.off), notDown = pick.length - used.length;
+  const used0 = pick.filter(i => !i.off), notDown = pick.length - used0.length;
+  // DJI records height above the take-off point, not above the ground. On terrain-follow flights over
+  // sloping ground that is wrong by metres, and the footprints shrink into false gaps between lines.
+  // When the pilot gives the height flown above the ground, each footprint is resized to that height.
+  const agl = covState.agl, alts = used0.map(i => i.alt).filter(a => a > 2);
+  const altSpread = alts.length ? Math.max(...alts) - Math.min(...alts) : 0;
+  const used = agl ? used0.map(i => i.alt > 2 ? { ...i, w: i.w * agl / i.alt, h: i.h * agl / i.alt } : i) : used0;
   // Coverage grid and gaps
   covState.overlay?.remove(); covState.gapLayer.clearLayers();
   let stats = '';
@@ -290,6 +297,10 @@ function covRender() {
         + (camOff ? ` ${num(camOff)} hidden by the camera choice below.` : '')
         + (notDown ? ` ${num(notDown)} not counted: not pointing straight down, or taken on the ground.` : ''); })()}</p>
     ${d.boundary && !(d.blocks || []).length ? '<p class="pill warn">This site has no block outlines yet, so coverage can’t be shown block by block. Drop the block KML files on the site page.</p>' : ''}
+    <h3>Height above ground</h3>
+    <label>Terrain-follow height flown: <input type="number" id="covAgl" min="3" max="500" step="0.5" style="width:70px" value="${agl || ''}"> m</label>
+    <div class="muted" style="font-size:12px">The photos record height above the take-off point, not above the ground. For a terrain-follow flight, enter the height set in the mission so the footprints are the right size. Leave blank to use the recorded height.</div>
+    ${!agl && altSpread > 3 ? `<p class="pill warn" style="display:block">The recorded height changes by ${num(altSpread, 1)} m across these photos, so this looks like a terrain-follow flight. Gaps between lines may not be real - enter the terrain-follow height above.</p>` : ''}
     <h3>Camera</h3><select id="covType">${types.length > 1 ? '<option value="all">All photos</option>' : ''}${types.map(t => `<option value="${t}">${T[t] || t}</option>`).join('')}${!types.length ? '<option value="all">All photos</option>' : ''}</select>
     ${days.length ? `<h3>Days</h3>${days.map(x => `<label><input type="checkbox" data-day="${x}"${covState.days.has(x) ? ' checked' : ''}> ${dateOnly(x)}</label>`).join('')}` : ''}
     ${d.people.length ? `<h3>Pilots</h3>${d.people.map(p => `<label><input type="checkbox" data-person="${p.uid}"${covState.people.has(p.uid) ? ' checked' : ''}> ${esc(p.name)} <span class="muted">(${num(p.count)} photos)</span></label>`).join('')}` : ''}
@@ -301,6 +312,9 @@ function covRender() {
       <div id="covProg" class="muted"></div>
       ${d.people.some(p => p.uid === d.me) ? '<p><a href="#" id="covClear" class="muted">Remove my photos from this job</a></p>' : ''}` : ''}`;
   $('#covType').value = covState.type;
+  $('#covAgl').onchange = e => { const v = parseFloat(e.target.value); covState.agl = v >= 3 && v <= 500 ? v : null;
+    try { covState.agl ? localStorage.setItem('covAgl:' + covState.key, covState.agl) : localStorage.removeItem('covAgl:' + covState.key); } catch {}
+    covRender(); };
   $('#covType').onchange = e => { covState.type = e.target.value; covState.typeChosen = 1; covRender(); };
   side.querySelectorAll('[data-day]').forEach(c => c.onchange = () => { c.checked ? covState.days.add(c.dataset.day) : covState.days.delete(c.dataset.day); covRender(); });
   side.querySelectorAll('[data-person]').forEach(c => c.onchange = () => { c.checked ? covState.people.add(c.dataset.person) : covState.people.delete(c.dataset.person); covRender(); });
