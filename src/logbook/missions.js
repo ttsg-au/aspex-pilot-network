@@ -52,7 +52,9 @@ function zip(files) {
   end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
   return Buffer.concat([...parts, cd, end]);
 }
-const kmz = (polys, settings, drone, direction) => zip([{ name: 'wpmz/template.kml', data: Mission.templateKml(polys, settings, drone, { direction }) }]);
+// dsm: optional { name, data } - the site's terrain file (WGS84 ellipsoid heights), carried inside the KMZ for terrain follow.
+const kmz = (polys, settings, drone, direction, dsm) => zip([{ name: 'wpmz/template.kml', data: Mission.templateKml(polys, settings, drone, { direction, dsm: dsm?.name }) },
+  ...(dsm ? [{ name: 'wpmz/res/dsm/' + dsm.name, data: dsm.data }] : [])]);
 const fileName = (siteName, a, drone) => `${safeName(siteName) || 'Site'} ${a.label} ${Mission.DRONES[drone].label.replace(/^(Mavic|Matrice) /, 'M')}.kmz`.replace(/\s+/g, ' ');
 
 // ---------- who can download which job's missions ----------

@@ -39,7 +39,7 @@ function drawMissions() {
         ${Object.entries(D).map(([k, v]) => `<label style="display:flex;gap:5px;align-items:center;font-size:13px"><input type="checkbox" data-msd="${k}"${s.drones.includes(k) ? ' checked' : ''}> ${esc(v.label)}</label>`).join('')}</div></div>
       <label>Overlaps and GSD worked out for<select data-ms="lens"><option value="ir"${s.lens === 'ir' ? ' selected' : ''}>Thermal camera</option><option value="wide"${s.lens === 'wide' ? ' selected' : ''}>Wide (visible) camera</option></select></label>
       <label>Photos saved<select data-ms="save">${opt({ 'wide,ir': 'Wide and thermal', ir: 'Thermal only', wide: 'Wide only' }, s.save)}</select></label>
-      <label>Altitude mode<select data-ms="heightMode">${opt(Mission.HEIGHTMODE, s.heightMode)}</select></label>
+      <label>Altitude mode<select data-ms="heightMode">${opt(Object.fromEntries(Object.entries(Mission.HEIGHTMODE).filter(([k]) => k !== 'dsm')), s.heightMode)}</select></label>
       <label>Flight height (m)<input type="number" step="0.5" data-ms="height" value="${s.height}"></label>
       <label>Flight speed (m/s)<input type="number" step="0.1" data-ms="speed" value="${s.speed}"></label>
       <label>Front overlap (%)<input type="number" data-ms="front" value="${s.front}"></label>

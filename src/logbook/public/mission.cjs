@@ -10,10 +10,10 @@ const Mission = (() => {
   // which matches the line spacing Pilot 2 actually flies.
   const DRONES = {
     m3t:  { label: 'Mavic 3T', drone: [77, 1], payload: [67, 0], lens: { wide: { h: 71.5, v: 56.7, px: 8000 }, ir: { h: 45.7, v: 37.3, px: 640 } }, terrain: true, maxSpeed: 15 },
-    m4t:  { label: 'Matrice 4T', drone: [99, 1], payload: [89, 0], lens: { wide: { h: 69.6, v: 55.1, px: 8064 }, ir: { h: 35.5, v: 28.7, px: 640 } }, terrain: false, maxSpeed: 15 },
+    m4t:  { label: 'Matrice 4T', drone: [99, 1], payload: [89, 0], lens: { wide: { h: 69.6, v: 55.1, px: 8064 }, ir: { h: 35.5, v: 28.7, px: 640 } }, terrain: false, maxSpeed: 15, wpml: '1.0.6', lensName: { wide: 'visable' } },
     m30t: { label: 'Matrice 30T', drone: [67, 1], payload: [53, 0], lens: { wide: { h: 71.5, v: 56.7, px: 4000 }, ir: { h: 45.7, v: 37.3, px: 640 } }, terrain: false, maxSpeed: 15 },
     m3e:  { label: 'Mavic 3E', drone: [77, 0], payload: [66, 0], lens: { wide: { h: 71.5, v: 56.7, px: 5280 } }, terrain: true, maxSpeed: 15 },
-    m4e:  { label: 'Matrice 4E', drone: [99, 0], payload: [88, 0], lens: { wide: { h: 71.5, v: 56.7, px: 5280 } }, terrain: false, maxSpeed: 15 },
+    m4e:  { label: 'Matrice 4E', drone: [99, 0], payload: [88, 0], lens: { wide: { h: 71.5, v: 56.7, px: 5280 } }, terrain: false, maxSpeed: 15, wpml: '1.0.6', lensName: { wide: 'visable' } },
   };
   const DEFAULTS = {
     drones: ['m3t', 'm4t'],     // which drones pilots can download the missions for
@@ -25,7 +25,7 @@ const Mission = (() => {
   };
   const FINISH = { goHome: 'Return to home', noAction: 'Hover (exit the mission)', autoLand: 'Land', gotoFirstWaypoint: 'Fly back to the start' };
   const RCLOST = { goBack: 'Return to home', hover: 'Hover', landing: 'Land', continue: 'Carry on with the mission' };
-  const HEIGHTMODE = { relativeToStartPoint: 'Height above the take-off point (ALT)', realTimeFollowSurface: 'Real-time terrain follow (Mavic 3E/3T only)' };
+  const HEIGHTMODE = { relativeToStartPoint: 'Height above the take-off point (ALT)', dsm: 'Terrain follow using the site DEM file', realTimeFollowSurface: 'Real-time terrain follow (Mavic 3E/3T only)' };
 
   const num = (v, lo, hi, d) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
   // Settings as saved: anything missing or out of range falls back to the default.
@@ -150,13 +150,14 @@ const Mission = (() => {
     const closed = ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring : ring.concat([ring[0]]);
     const dir = opts.direction != null && opts.direction !== '' ? Math.round(Number(opts.direction)) : s.direction === 'auto' ? autoDirection(polys) : s.direction;
     const terrain = s.heightMode === 'realTimeFollowSurface' && d.terrain;
-    const save = s.save.split(',').filter(l => d.lens[l]).join(',') || 'wide';
+    const dsm = s.heightMode === 'dsm' && opts.dsm ? opts.dsm : '';
+    const save = s.save.split(',').filter(l => d.lens[l]).map(l => (d.lensName || {})[l] || l).join(',') || 'wide';
     const now = opts.now || Date.now();
     const rcLost = s.rcLost === 'continue'
       ? '<wpml:exitOnRCLost>goContinue</wpml:exitOnRCLost>'
       : `<wpml:exitOnRCLost>executeLostAction</wpml:exitOnRCLost>\n      <wpml:executeRCLostAction>${s.rcLost}</wpml:executeRCLostAction>`;
     return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/1.0.2">
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/${d.wpml || '1.0.2'}">
   <Document>
     <wpml:author>Aspex</wpml:author>
     <wpml:createTime>${now}</wpml:createTime>
@@ -182,9 +183,12 @@ const Mission = (() => {
       <wpml:templateId>0</wpml:templateId>
       <wpml:waylineCoordinateSysParam>
         <wpml:coordinateMode>WGS84</wpml:coordinateMode>
-        <wpml:heightMode>${terrain ? 'realTimeFollowSurface' : 'relativeToStartPoint'}</wpml:heightMode>
+        <wpml:heightMode>${terrain ? 'realTimeFollowSurface' : dsm ? 'EGM96' : 'relativeToStartPoint'}</wpml:heightMode>
         <wpml:globalShootHeight>${f(s.height)}</wpml:globalShootHeight>
-        <wpml:surfaceFollowModeEnable>${terrain ? 1 : 0}</wpml:surfaceFollowModeEnable>${terrain ? `
+        <wpml:surfaceFollowModeEnable>${terrain || dsm ? 1 : 0}</wpml:surfaceFollowModeEnable>${dsm ? `
+        <wpml:isRealtimeSurfaceFollow>0</wpml:isRealtimeSurfaceFollow>
+        <wpml:surfaceRelativeHeight>${f(s.height)}</wpml:surfaceRelativeHeight>
+        <wpml:dsmFile>wpmz/res/dsm/${x(dsm)}</wpml:dsmFile>` : ''}${terrain ? `
         <wpml:isRealtimeSurfaceFollow>1</wpml:isRealtimeSurfaceFollow>
         <wpml:surfaceRelativeHeight>${f(s.height)}</wpml:surfaceRelativeHeight>` : ''}
       </wpml:waylineCoordinateSysParam>
