@@ -103,7 +103,7 @@ function renderAspex() {
           ${j.swmsUrl ? `<p><a class="btn sm ghost" href="${esc(j.swmsUrl)}" target="_blank" rel="noopener">Open the site SWMS</a></p>` : '<p class="pill warn">The SWMS hasn’t been attached yet - Aspex will add it.</p>'}
           <button class="btn" data-accept>Accept this job</button>`}
       </div>
-      ${acked ? `<div style="padding:0 14px 12px">${daySteps(j, p)}</div>
+      ${acked ? `${typeof missionsView === 'function' ? missionsView(j) : ''}<div style="padding:0 14px 12px">${daySteps(j, p)}</div>
         <div class="form2" style="padding:0 14px 12px">
           <div><b>Documents and data</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
             ${j.swmsUrl ? `<a class="btn sm" href="${esc(j.swmsUrl)}" target="_blank" rel="noopener">Site SWMS (applies on site)</a>` : ''}
@@ -125,6 +125,7 @@ function renderAspex() {
   v.querySelectorAll('.aj').forEach(card => {
     const j = aspexJobs[card.dataset.i], url = 'api/aspex-jobs/' + encodeURIComponent(j.key);
     bindAspexApprovals(card, j);
+    if (typeof bindMissionsView === 'function') bindMissionsView(card, j);
     card.querySelector('[data-pack]')?.addEventListener('click', () => openJobPack(packFromAspex(j)));
     card.querySelector('[data-cov]')?.addEventListener('click', () => openCoverage({ key: j.key, title: j.name }));
     card.querySelector('[data-import]')?.addEventListener('click', () => $('#importBtn').click());

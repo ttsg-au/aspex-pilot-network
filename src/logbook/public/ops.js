@@ -136,6 +136,7 @@ function renderJobEdit() {
     </div>
     <div class="sub2">${jobApprovalsSection(j, curJob)}</div>
     <div class="sub2">${safetyEditor(j, curJob)}</div>
+    <div class="sub2" id="jobMissions"></div>
     <div class="sub2" id="jobNet"></div>
     <div class="sub2" id="jobUploads"></div>
     <div class="sub2">
@@ -158,6 +159,7 @@ function renderJobEdit() {
   $('#jobPack').onclick = () => openJobPack(packFromJob(curJob));
   $('#jobCov').onclick = () => openCoverage({ key: curJob, title: ops.jobs[curJob]?.name || 'Job' });
   renderJobNetwork(curJob);
+  if (typeof renderMissions === 'function') renderMissions(curJob);
   loadUploads(curJob, $('#jobUploads'));
   $('#jobEdit').querySelectorAll('[data-f=siteId],[data-f=clientId],[data-f=name]').forEach(el => el.addEventListener('change', () => setTimeout(renderJobEdit, 150)));
   $('#delJob').onclick = async () => {

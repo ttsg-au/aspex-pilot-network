@@ -98,6 +98,7 @@ function jobsFor(u) {
     approvals: [...ownerApprovals(key, job), ...pilotApprovals(u.id, key, job)],
     site: siteOut(site), progress: progressFor(u.id, u.pilotId, key, job.networkJobId),
     flights: matchFlights(u.id, job, site).map(flightOut),
+    missions: require('./missions').summary(key),         // DJI Pilot 2 missions, once Aspex has set them
   }));
 }
 
