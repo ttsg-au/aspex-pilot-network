@@ -157,7 +157,7 @@ const Mission = (() => {
       ? '<wpml:exitOnRCLost>goContinue</wpml:exitOnRCLost>'
       : `<wpml:exitOnRCLost>executeLostAction</wpml:exitOnRCLost>\n      <wpml:executeRCLostAction>${s.rcLost}</wpml:executeRCLostAction>`;
     return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/${d.wpml || '1.0.2'}">
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/${d.wpml || (dsm ? '1.0.6' : '1.0.2')}">
   <Document>
     <wpml:author>Aspex</wpml:author>
     <wpml:createTime>${now}</wpml:createTime>
